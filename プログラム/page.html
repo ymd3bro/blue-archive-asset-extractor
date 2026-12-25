@@ -1,0 +1,99 @@
+<!doctype html><meta charset="utf-8"><script>const rep=m=>fetch("/jserr",{method:"POST",body:String(m)});addEventListener("error",e=>rep(e.message+" @"+e.lineno+" "+(e.error&&e.error.stack||"")));addEventListener("unhandledrejection",e=>rep(e.reason&&e.reason.stack||e.reason));</script><script src="/spine.js"></script><script>
+const post = (u, b) => fetch(u, {method: 'POST', body: b}).then(r => { if (!r.ok) throw Error('post ' + r.status); });
+const canvas = document.createElement('canvas');
+const ctx = new spine.ManagedWebGLRenderingContext(canvas, {alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false});
+const gl = ctx.gl, R = new spine.SceneRenderer(canvas, ctx, false);
+const MAXD = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+const q = encodeURIComponent;
+
+async function one(job) {
+  const base = '/data/' + q(job.group) + '/';
+  const get = async f => { const r = await fetch(base + q(f)); if (!r.ok) throw Error(f + ' ' + r.status); return r; };
+  const atlasText = await (await get(job.atlas)).text();
+  const atlas = new spine.TextureAtlas(atlasText);
+  const texs = [];
+  for (const p of atlas.pages) {
+    const img = await createImageBitmap(await (await get(p.name)).blob(), {premultiplyAlpha: 'none', colorSpaceConversion: 'none'});
+    const t = new spine.GLTexture(ctx, img); texs.push(t); p.setTexture(t);
+  }
+  const pma = atlas.pages.some(p => p.pma);
+  const data = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas)).readSkeletonData(new Uint8Array(await (await get(job.skel)).arrayBuffer()));
+  const sm = /scale:\s*([\d.]+)/.exec(atlasText);
+  let scale = sm ? parseFloat(sm[1]) : 1;
+  const names = data.animations.map(a => a.name);
+  const idle = data.animations.find(a => /^idle_0?1$/i.test(a.name)) || data.animations.find(a => /idle/i.test(a.name));
+  const anims = data.animations.filter(a => !/idle/i.test(a.name));
+  const poses = anims.length ? anims : [null];
+  const sk = new spine.Skeleton(data);
+  const pose = a => {
+    sk.setToSetupPose();
+    if (idle) idle.apply(sk, 0, 0, false, [], 1, spine.MixBlend.setup, spine.MixDirection.mixIn);
+    if (a) { // blinks reopen at the end, so take their middle; the others settle at the end
+      const t = /eye_?close|blink/i.test(a.name) ? a.duration / 2 : a.duration;
+      a.apply(sk, 0, t, false, [], 1, spine.MixBlend.replace, spine.MixDirection.mixIn);
+    }
+    sk.updateWorldTransform(spine.Physics.reset);
+  };
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  const o = new spine.Vector2(), s = new spine.Vector2();
+  for (const a of poses) {
+    pose(a); sk.getBounds(o, s, [], new spine.SkeletonClipping());
+    if (!isFinite(s.x) || s.x <= 0) continue;
+    x0 = Math.min(x0, o.x); y0 = Math.min(y0, o.y); x1 = Math.max(x1, o.x + s.x); y1 = Math.max(y1, o.y + s.y);
+  }
+  if (x1 <= x0) throw Error('empty bounds');
+  let capped = false;
+  const big = Math.max(x1 - x0, y1 - y0) * scale + 4;
+  if (big > MAXD) { scale *= MAXD / big; capped = true; }
+  // px-space box: [l, b, w, h] in output pixels, y up
+  const draw = (a, l, b, w, h) => {
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    pose(a);
+    R.camera.setViewport(w, h); R.camera.zoom = 1 / scale;
+    R.camera.position.set((l + w / 2) / scale, (b + h / 2) / scale, 0); R.camera.update();
+    R.begin(); R.drawSkeleton(sk, pma); R.end();
+  };
+  const L = Math.floor(x0 * scale) - 2, BT = Math.floor(y0 * scale) - 2;
+  const W = Math.min(MAXD, Math.ceil(x1 * scale) + 2 - L), H = Math.min(MAXD, Math.ceil(y1 * scale) + 2 - BT);
+  // pass 1: shared trim box over all expressions, and exact-duplicate detection
+  let tx0 = W, ty0 = H, tx1 = -1, ty1 = -1; const hashes = [];
+  for (const a of poses) {
+    draw(a, L, BT, W, H);
+    const px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const u = new Uint32Array(px.buffer);
+    for (let y = 0; y < H; y++) {
+      const r = y * W; let i = 0;
+      while (i < W && (u[r + i] >>> 24) < 3) i++;
+      if (i === W) continue;
+      let j = W - 1; while ((u[r + j] >>> 24) < 3) j--;
+      if (i < tx0) tx0 = i; if (j > tx1) tx1 = j; if (y < ty0) ty0 = y; ty1 = y;
+    }
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-1', px)); hashes.push(Array.from(d, v => v.toString(16).padStart(2, '0')).join(''));
+  }
+  if (tx1 < 0) throw Error('nothing drawn');
+  const w = tx1 - tx0 + 1, h = ty1 - ty0 + 1, first = {}, out = [];
+  for (let i = 0; i < poses.length; i++) {
+    const n = poses[i] ? poses[i].name : 'default';
+    if (first[hashes[i]] !== undefined) { out.push({name: n, same: first[hashes[i]]}); continue; }
+    first[hashes[i]] = n;
+    draw(poses[i], L + tx0, BT + ty0, w, h);
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+    await post(`/img/${q(job.group)}/${q(n)}`, blob);
+    out.push({name: n, dur: poses[i] ? poses[i].duration : 0});
+  }
+  texs.forEach(t => t.dispose());
+  const err = gl.getError();
+  return {group: job.group, w, h, scale, capped, pma, idle: idle && idle.name, anims: names, skins: data.skins.map(k => k.name), out, glerr: err};
+}
+(async () => {
+  for (;;) {
+    const job = await (await fetch('/next', {method: 'POST'})).json();
+    if (!job) break;
+    let r;
+    try { r = await one(job); } catch (e) { r = {group: job.group, error: String(e && e.stack || e)}; }
+    await post('/result', JSON.stringify(r));
+  }
+  await post('/bye', location.search);
+})();
+</script>
