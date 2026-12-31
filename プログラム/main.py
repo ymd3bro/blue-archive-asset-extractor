@@ -11,10 +11,10 @@ JP = re.compile(r'[ぁ-んァ-ヶ一-龥]'); BAD = re.compile(r'[<>:"/\\|?*\x00-
 KINDS = {'背景': lambda p: p.split('/03_Scenario/01_Background/', 1)[1] if '/03_Scenario/01_Background/' in p else None,
          'ミニスチル': lambda p: p.split('/03_Scenario/04_ScenarioImage/', 1)[1] if '/03_Scenario/04_ScenarioImage/' in p else None,
          '音楽': lambda p: p.split('/Audio/BGM/', 1)[1] if '/Audio/BGM/' in p else None,
-         'ボイス': lambda p: p.split('/VOC_JP/', 1)[1] if p.startswith('Prologue/Audio/VOC_JP/') and p.lower().endswith('.ogg') else None}
+         'ボイス': lambda p: p.split('/VOC_JP/', 1)[1] if (p.startswith('Prologue/Audio/VOC_JP/') and p.lower().endswith('.ogg')) or (p.startswith('GameData/Audio/VOC_JP/') and p.lower().endswith('.zip')) else None}      # zip: キャラクターごとにまとめて、暗号をかけてあるボイス
 
-ORDER = ['立ち絵', '背景', 'ミニスチル', '音楽', '効果音', 'ボイス', '3Dモデル', 'ステージ', 'カフェ家具', '障害物']
-MB = {'立ち絵': 33, '効果音': 1.9, '3Dモデル': 5.5, 'ステージ': 14, 'カフェ家具': 0.4, '障害物': 0.3}      # 1 件のだいたいの大きさ（MB）
+ORDER = ['立ち絵', 'メモロビ', '背景', 'ミニスチル', '音楽', '効果音', 'ボイス', '3Dモデル', 'ステージ', 'カフェ家具', '障害物']
+MB = {'立ち絵': 33, 'メモロビ': 9, '効果音': 1.9, '3Dモデル': 5.5, 'ステージ': 14, 'カフェ家具': 0.4, '障害物': 0.3}      # 1 件のだいたいの大きさ（MB）
 LONGEST = 145                                               # 素材のフォルダの中でいちばん長いパス。Windows は全部で 259 文字まで
 
 def nproc(n, most, gb):
@@ -32,7 +32,7 @@ class T:                                                    # 1 回の取り出�
         s.keep = os.path.abspath(a.state or os.path.join(TOOL, '記録')); os.makedirs(s.keep, exist_ok=True); s.sp = os.path.join(s.keep, '取り出し済み.json')
         s.work = os.path.join(s.keep, '_作業中'); s.new = collections.defaultdict(list); s.up = collections.defaultdict(list); s.note = []; s.bad = []
         s.first = not os.path.exists(s.sp); s.net = {}; s.memo = {}
-        s.st = {'media': {}, 'spine': {}, 'chara': {}, 'scene': {}, 'sfx': [], 'prop': []} if s.first else json.load(open(s.sp, encoding='utf-8')); s.st.setdefault('deps', {})      # deps: 3D の物 → 取り出しに使ったバンドル
+        s.st = {'media': {}, 'spine': {}, 'chara': {}, 'scene': {}, 'sfx': [], 'prop': []} if s.first else json.load(open(s.sp, encoding='utf-8')); s.st.setdefault('deps', {}); s.st.setdefault('lobby', {})      # deps: 3D の物 → 取り出しに使ったバンドル
     def save(s):
         json.dump(s.st, open(s.sp + '.tmp', 'w', encoding='utf-8'), ensure_ascii=False); os.replace(s.sp + '.tmp', s.sp)
     # ---- 一覧（CSV）
@@ -100,7 +100,7 @@ class T:                                                    # 1 回の取り出�
     # ---- いまのゲームに何が入っているか
     def scan(s):
         import jobs
-        cur = {k: {} for k in ('media', 'spine', 'chara', 'scene')}; s.miss = 0
+        cur = {k: {} for k in ('media', 'spine', 'lobby', 'chara', 'scene')}; s.miss = 0
         disk = collections.defaultdict(list)
         for e in os.scandir(s.R):
             if e.is_file() and '_' in e.name: disk[int(e.name.split('_')[1])].append((e.path, e.stat().st_size))
@@ -115,8 +115,10 @@ class T:                                                    # 1 回の取り出�
                 if not hit: s.miss += 1; break
                 assert '..' not in rel and ':' not in rel
                 cur['media'][k] = crc; s.mfile[k] = (kind, rel, hit[0]); break
-        g = collections.defaultdict(list)
+        g = collections.defaultdict(list); lob = collections.defaultdict(list)
         for n in s.bundles():
+            m = re.match(r'assets-_mx-spinelobbies-(.+?)-_mxdependency-(textassets|textures)-', n)
+            if m: lob[m[1]].append(n); continue
             m = re.match(r'assets-_mx-spinecharacters-(.+?)-_mxdependency-(textassets|textures)-', n)
             if m: g[m[1]].append(n); continue
             m = re.match(r'prologdepengroup-assets-_mx-spinecharacters-(.+?)-_mxprolog-', n)                     # チュートリアルに出る子（アロナ、ユウカなど）は 1 つにまとまっている
@@ -125,6 +127,7 @@ class T:                                                    # 1 回の取り出�
             if m: cur['chara'].setdefault(m[1], []).append(n); continue
             if 'scenes_all' in n: cur['scene'].setdefault(re.sub(r'_mxload-scenes.*', '', n).rstrip('_-'), []).append(n)
         cur['spine'] = {k: v for k, v in g.items() if any('-_mxprolog-' in x for x in v) or (any('-textassets-' in x for x in v) and any('-textures-' in x for x in v))}
+        cur['lobby'] = {k: v for k, v in lob.items() if not k.startswith('_mxcommon') and any('-textassets-' in x for x in v) and any('-textures-' in x for x in v)}
         cur['chara'] = {k: v for k, v in cur['chara'].items() if any('-_mxload-prefabs' in x for x in v)}
         cur['sfx'] = [n for n in s.bundles() if re.match(r'(audio-sfx|prologgroup-assets|minigame-rhythm-soundeffect)', n) or (n.startswith('assets') and re.search(r'audio|sfx|sound', n))]
         cur['prop'] = [n for n in s.bundles() if n.startswith(('cafe-_mxload-prefabs', 'obstacle-new-_mxload-prefabs'))]
@@ -158,9 +161,10 @@ class T:                                                    # 1 回の取り出�
     # ---- 背景・ミニスチル・音楽・ボイス
     def media(s, keys):
         import jobs
-        titles = None; rows = collections.defaultdict(list); have = {r[4].lower(): r for r in s.rows(os.path.join(s.root, '音楽一覧.csv'))[1:]}
+        titles = None; rows = collections.defaultdict(list); have = {r[4].lower(): r for r in s.rows(os.path.join(s.root, '音楽一覧.csv'))[1:]}; packs = [k for k in keys if s.mfile[k][0] == 'ボイス' and k.endswith('.zip')]
         try:
             for k in keys:
+                if k in packs: continue
                 kind, rel, src = s.mfile[k]; d = open(src, 'rb').read()
                 if zlib.crc32(d) != s.cur['media'][k]: s.bad.append(f'{kind} {rel}: ファイルが壊れています'); continue
                 name = rel.replace('/', '\\'); title = art = why = ''
@@ -178,9 +182,30 @@ class T:                                                    # 1 回の取り出�
                 s.log(kind, name, r); s.st['media'][k] = s.cur['media'][k]
                 if kind == '音楽': rows[kind].append([name, title, art, why, rel, f'{int(sec) // 60}:{int(sec) % 60:02d}', round(sec, 1), rate, ch, round(len(d) / 2**20, 2)])
                 if kind == 'ボイス': rows[kind].append([name, round(sec, 2)])
+            if packs: s.packs(packs, rows)
         finally:
             s.add_rows(os.path.join(s.root, '音楽一覧.csv'), ['ファイル', '曲名', '作曲', '曲名の根拠', '元のファイル名', '長さ', '秒', 'サンプリングHz', 'ch', 'MB'], rows['音楽'])
             s.add_rows(os.path.join(s.root, 'ボイス一覧.csv'), ['ファイル', '秒'], rows['ボイス'])
+            s.add_rows(os.path.join(s.root, 'ボイスのフォルダ一覧.csv'), ['フォルダ', 'キャラクター', '衣装', '本数'], rows['フォルダ'])
+    def packs(s, keys, rows):
+        """キャラクターごとの zip に入ったボイス（暗号がかかっている）: 中の音を 1 つずつ、zip と同じ名前のフォルダに入れる"""
+        import jobs
+        who = s.voice_who(); dst = lambda k: os.path.join(s.root, s.mfile[k][0], s.mfile[k][1][:-4].replace('/', '\\'))
+        with Pool(nproc(len(keys), 12, 0.3)) as p:
+            for k, files, e in p.imap_unordered(jobs.voice, [(k, s.mfile[k][2], s.cur['media'][k], os.path.basename(s.mfile[k][1]), dst(k)) for k in keys]):
+                kind, rel, _ = s.mfile[k]; d = rel[:-4].replace('/', '\\'); got = [r for _, r, _ in files]
+                if e: s.bad.append(f'{kind} {rel}: {e[:200]}'); continue
+                rows[kind] += [[f'{d}\\{n}', sec] for n, r, sec in files if r]; s.bad += [f'{kind}\\{d}\\{n}: 書きこめませんでした（ほかのソフトで開いていませんか？）' for n, r, _ in files if not r]
+                for w, x in (('新', s.new), ('変', s.up)):
+                    if w in got: x[kind].append(f'{d}（{got.count(w)}本）')
+                if None not in got: s.st['media'][k] = s.cur['media'][k]; rows['フォルダ'].append([d, *who(d), len(got)])
+    def voice_who(s):
+        """ボイスのフォルダの名前（JP_Airi など）→ (キャラクター, 衣装)。分からなければ ('', '')"""
+        rows, st, npc, _ = s.cast(); st = dict(st)
+        for k, x in list(st.items()): st.setdefault(k.replace('_', ''), x)      # JP_AruNewyear ← aru_newyear
+        def f(d):
+            ch, cos, _ = s.who(re.sub(r'^jp_', '', d.replace('/', '\\').split('\\')[-1].lower()), rows, st, npc); return ('', '') if ch == '名前不明' else (ch, cos)
+        return f
     def titles(s):
         b = s.fetch('曲名.txt', 'https://bluearchive.wiki/w/index.php?title=Music&action=raw'); out = {}
         clean = lambda t: re.sub(r"'{2,}|<[^>]+>", '', re.sub(r'\[\[(?:[^|\]]*\|)?([^\]]*)\]\]', r'\1', t)).strip()
@@ -210,6 +235,55 @@ class T:                                                    # 1 回の取り出�
         for x in s.students():
             for n in (x['DevName'], x['PathName']): st.setdefault(n.lower(), x)
         return rows, st, s.npcs(), {rawname(r[3]): r for r in rows if '更新' not in r[2]}
+    # ---- メモロビ（メモリアルロビー）
+    def lobby_who(s, g, rows, st, npc):
+        """元の名前（airi_home など）→ (キャラクター, 衣装)"""
+        k = re.sub(r'_home$', '', g.lower()); more = ''
+        m = re.fullmatch(r'lobby(.+)_multi', k)
+        if m: k, more = m[1], '複数人'
+        elif re.fullmatch(r'[a-z_]+0', k): k, more = k[:-1], '別版'
+        k = {'hihumi': 'hifumi'}.get(k, k); ch, cos, _ = s.who(k, rows, st, npc)
+        return ch, (more if cos == '通常' else f'{cos}・{more}') if more else cos
+    def lobby(s, keys):
+        import jobs, render
+        if 'nobrowser' in s.memo: return
+        from PIL import Image
+        raw = os.path.join(s.work, 'メモロビの元'); a1 = os.path.join(s.work, '描いたメモロビ')
+        with Pool(nproc(len(keys), 6, 0.9)) as p: index = dict(p.imap_unordered(jobs.spine, [(k, [os.path.join(s.B, n) for n in s.cur['lobby'][k]], raw) for k in keys]))
+        for k, v in list(index.items()):
+            e = [x for x in v if x.startswith('ERROR')]
+            if e: s.bad.append(f'メモロビ {k}: {e[0][:200]}'); del index[k]; continue
+            at = [x for x in v if '.atlas' in x]; sk = [x for x in v if '.skel' in x]
+            if len(at) == len(sk) == 1 and at[0].split('.atlas')[0].lower() != sk[0].split('.skel')[0].lower():      # 名前の付けまちがい（佐天涙子）
+                n = at[0].split('.atlas')[0] + '.skel'; d = os.path.join(raw, jobs.safe(k)); os.replace(os.path.join(d, sk[0]), os.path.join(d, n)); index[k] = [x for x in v if x != sk[0]] + [n]
+        try: r1 = render.draw(raw, index, a1, 'page_lobby.html', s.work, 3)
+        except render.NoBrowser as e: s.memo['nobrowser'] = 1; s.bad.append(f'メモロビ: {e}'); return
+        lst = os.path.join(s.root, 'メモロビ一覧.csv'); have = s.rows(lst)[1:]; by = {r[3].lower(): r for r in have}; used = {r[0].lower() for r in have}; rows, st, npc, _ = s.cast(); add = []
+        def pixels(a, b):
+            try: x, y = Image.open(a).convert('RGB'), Image.open(b).convert('RGB')
+            except Exception: return False
+            return x.size == y.size and x.tobytes() == y.tobytes()
+        try:
+            for g in sorted(index):
+                r = r1[g]; f = os.path.join(a1, jobs.safe(g), 'lobby.png')
+                if 'error' in r or not os.path.exists(f): s.bad.append(f'メモロビ {g}: ' + (r.get('error') or '描けていません')[:200]); continue
+                im = Image.open(f).convert('RGBA'); a = im.getchannel('A').point(lambda v: 255 if v > 170 else 0); w, h = im.size; x0, y0, x1, y1 = 0, 0, w, h
+                full = lambda *b: a.crop(b).resize((1, 1), Image.BOX).getpixel((0, 0)) >= 140                      # 背景のない端は切る
+                while x1 - x0 > w // 2 and not full(x0, y0, x0 + 4, y1): x0 += 4
+                while x1 - x0 > w // 2 and not full(x1 - 4, y0, x1, y1): x1 -= 4
+                while y1 - y0 > h // 2 and not full(x0, y0, x1, y0 + 4): y0 += 4
+                while y1 - y0 > h // 2 and not full(x0, y1 - 4, x1, y1): y1 -= 4
+                z = Image.new('RGBA', im.size, (0, 0, 0, 255)); z.alpha_composite(im); z = z.crop((x0, y0, x1, y1)).convert('RGB'); z.save(f)
+                o = by.get(g.lower())
+                if o: base, ch, cos = o[:3]
+                else:
+                    ch, c0 = s.lobby_who(g, rows, st, npc); cos = c0; i = 2
+                    while f'{ch}_{cos}'.lower() in used: cos = f'{c0}{i}'; i += 1
+                    base = f'{ch}_{cos}'; used.add(base.lower())
+                q = s.put(f, os.path.join(s.root, 'メモロビ', base + '.png'), pixels)
+                if not q: continue
+                s.log('メモロビ', base, q); add.append([base, ch, cos, g, *z.size]); s.st['lobby'][g] = s.cur['lobby'][g]
+        finally: s.add_rows(lst, ['ファイル', 'キャラクター', '衣装', '元の名前', '幅', '高さ'], add)
     def spine(s, keys):
         import jobs, render
         if 'nobrowser' in s.memo: return
@@ -391,16 +465,27 @@ class T:                                                    # 1 回の取り出�
     def items(s):
         """→ [(種類, 番号, '増えた' / '変わった' / '')]"""
         out = [(s.mfile[k][0], k, w) for w, v in zip(('増えた', '変わった'), s.diff('media')) for k in v]
-        for kind, x in (('立ち絵', 'spine'), ('3Dモデル', 'chara'), ('ステージ', 'scene')): out += [(kind, k, w) for w, v in zip(('増えた', '変わった'), s.diff(x)) for k in v]
+        for kind, x in (('立ち絵', 'spine'), ('メモロビ', 'lobby'), ('3Dモデル', 'chara'), ('ステージ', 'scene')): out += [(kind, k, w) for w, v in zip(('増えた', '変わった'), s.diff(x)) for k in v]
         a, b = set(s.st['sfx']), {n for n in s.st['prop'] if not s.stale(n)}
         out += [('効果音', n, '') for n in s.cur['sfx'] if n not in a] + [('カフェ家具' if n.startswith('cafe-') else '障害物', n, '') for n in s.cur['prop'] if n not in b]
         return sorted(out, key=lambda r: (ORDER.index(r[0]), r[2] == '変わった', r[1]))
     def mb(s, kind, k): return os.path.getsize(s.mfile[k][2]) / 1e6 if kind in KINDS else MB[kind]
     def write_list(s, its, p):
         """画面用の一覧: 種類 <TAB> 番号 <TAB> 増えた・変わった <TAB> 表示する名前 <TAB> だいたいの大きさ（MB）"""
-        rows, st, npc, byold = s.cast() if any(k in ('立ち絵', '3Dモデル') for k, _, _ in its) else ([], {}, {}, {}); mus = {r[4].lower(): r[0] for r in s.rows(os.path.join(s.root, '音楽一覧.csv'))[1:]}
+        rows, st, npc, byold = s.cast() if any(k in ('立ち絵', 'メモロビ', '3Dモデル') for k, _, _ in its) else ([], {}, {}, {}); mus = {r[4].lower(): r[0] for r in s.rows(os.path.join(s.root, '音楽一覧.csv'))[1:]}
+        vw = s.voice_who() if any(k.endswith('.zip') for kind, k, _ in its if kind == 'ボイス') else None
+        def pack(k):
+            """キャラクターごとのボイス → 天童アリス（メイド）　JP_CH0200（まとめて 63 本）"""
+            import zipfile
+            rel = s.mfile[k][1][:-4]; ch, cos = vw(rel)
+            try:
+                with zipfile.ZipFile(s.mfile[k][2]) as z: n = f'（まとめて {sum(not i.is_dir() for i in z.infolist())} 本）'
+            except Exception: n = '（まとめて）'
+            return (ch + (f'（{cos}）' if cos != '通常' else '') + '　' if ch else '') + rel + n
         def label(kind, k):
+            if kind == 'ボイス' and k.endswith('.zip'): return pack(k)
             if kind in KINDS: rel = s.mfile[k][1]; return mus.get(rel.lower(), rel) if kind == '音楽' else rel
+            if kind == 'メモロビ': ch, cos = s.lobby_who(k, rows, st, npc); return (ch + (f'（{cos}）' if cos != '通常' else '') + '　' if ch != '名前不明' else '') + k
             if kind not in ('立ち絵', '3Dモデル'): return k
             y = re.sub(r'_spr$', '', k); b = y.lower() if kind == '立ち絵' else re.sub(r'_original$', '', y.lower())
             if b in byold: ch, cos = byold[b][1:3]
@@ -469,14 +554,14 @@ def main():
         for i in range(0, len(ks), n): b = ks[i:i + n]; step(kind + (f' {i + 1}～{i + len(b)}（全部で {len(ks)}）' if len(ks) > n else f'（{len(ks)} 件）'), fn, *x, b); tick(kind, sum(t.mb(kind, k) for k in b))
     try:
         for k in KINDS: parts(k, 400, t.media)
-        parts('立ち絵', 24, t.spine)
+        parts('立ち絵', 24, t.spine); parts('メモロビ', 24, t.lobby)
         for fn in (t.rename, t.rename_music):
             try: fn()
             except Exception as e: t.bad.append(f'名前の付け直し: {e!r}')
         parts('効果音', 10**9, t.sfx)                      # 同じ音がいくつものファイルに入っていて、新しいほうを選ぶので、分けない
-        if any(by[k] for k in ORDER[6:]): step('3Dの準備（部品の表づくり）', t.cab)
+        if any(by[k] for k in ORDER[7:]): step('3Dの準備（部品の表づくり）', t.cab)
         parts('3Dモデル', 40, t.chara); parts('ステージ', 30, t.scene)
-        for k in ORDER[8:]: parts(k, 120, t.prop, k)
+        for k in ORDER[9:]: parts(k, 120, t.prop, k)
     finally: shutil.rmtree(t.work, ignore_errors=True)
     # ---- まとめ
     L = [f'取り出しの結果  {datetime.datetime.now():%Y-%m-%d %H:%M}（{(time.time() - t0) / 60:.1f}分）', f'入れた場所: {t.root}', '']; n, u = (sum(map(len, x.values())) for x in (t.new, t.up))

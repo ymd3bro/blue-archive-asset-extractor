@@ -95,6 +95,62 @@ def wav_info(f):
     h = open(f, 'rb').read(44); ch, rate = struct.unpack_from('<HI', h, 22); bps, = struct.unpack_from('<H', h, 34)
     return round((os.path.getsize(f) - 44) / (rate * ch * bps // 8), 2), rate, ch
 
+# ---------- キャラクターごとのボイス（暗号のかかった zip） ----------
+def xxh32(d):
+    """xxHash32（種は 0）"""
+    P1, P2, P3, P4, P5 = 2654435761, 2246822519, 3266489917, 668265263, 374761393; M = 0xFFFFFFFF
+    rot = lambda x, r: ((x << r) | (x >> (32 - r))) & M
+    n = len(d); p = 0
+    if n >= 16:
+        v = [(P1 + P2) & M, P2, 0, -P1 & M]
+        while p <= n - 16:
+            for i, x in enumerate(struct.unpack_from('<4I', d, p)): v[i] = rot((v[i] + x * P2) & M, 13) * P1 & M
+            p += 16
+        h = (rot(v[0], 1) + rot(v[1], 7) + rot(v[2], 12) + rot(v[3], 18)) & M
+    else: h = P5
+    h = (h + n) & M
+    while p <= n - 4: h = rot((h + struct.unpack_from('<I', d, p)[0] * P3) & M, 17) * P4 & M; p += 4
+    while p < n: h = rot((h + d[p] * P5) & M, 11) * P1 & M; p += 1
+    h ^= h >> 15; h = h * P2 & M; h ^= h >> 13; h = h * P3 & M
+    return h ^ h >> 16
+
+def zip_pw(name):
+    """zip のパスワード。ゲームと同じ決まりで、zip の名前（小文字）から作る"""
+    import base64, random
+    mt = [xxh32(name.lower().encode('utf-8'))]                  # 名前のハッシュを種にした乱数（メルセンヌ・ツイスタ）の、はじめの 15 バイト
+    for i in range(1, 624): mt.append((1812433253 * (mt[-1] ^ (mt[-1] >> 30)) + i) & 0xFFFFFFFF)
+    r = random.Random(); r.setstate((3, (*mt, 624), None))
+    return base64.b64encode(b''.join(struct.pack('<I', r.getrandbits(32) >> 1) for _ in range(4))[:15])
+
+def put(b, q):
+    """b を q に入れる。前のものと違えば上書き → '新' '変' '同' / 入れられなければ None"""
+    try:
+        old = os.path.exists(q)
+        if old and os.path.getsize(q) == len(b) and open(q, 'rb').read() == b: return '同'
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        with open(q + '.tmp', 'wb') as f: f.write(b)
+        os.replace(q + '.tmp', q); return '変' if old else '新'      # 途中で止まっても、前のファイルがこわれない
+    except OSError:
+        try: os.remove(q + '.tmp')
+        except OSError: pass
+
+def voice(a):
+    """ボイスの zip 1 つ → 中の音を dst に入れる（数が多いので、ここで入れる）→ (番号, [(名前, '新' '変' '同' None, 秒)], エラー)"""
+    k, src, crc, name, dst = a; out = []
+    try:
+        import io, zlib, zipfile
+        d = open(src, 'rb').read()
+        if zlib.crc32(d) != crc: return k, [], 'ファイルが壊れています'
+        with zipfile.ZipFile(io.BytesIO(d)) as z:
+            z.setpassword(zip_pw(name)); files = []
+            for i in z.infolist():                              # 全部読めてから入れる
+                if i.is_dir(): continue
+                try: b = z.read(i)
+                except (RuntimeError, zipfile.BadZipFile, zlib.error): return k, [], '中を読めませんでした（暗号の決まりが変わったようです。このツールの新しい版が出ていないか、確かめてください）'
+                n = fsafe(os.path.basename(i.filename.replace('\\', '/'))); files.append((n, b, round(ogg(b)[0], 2) if n.lower().endswith('.ogg') else ''))
+        return k, [(n, put(b, os.path.join(dst, n)), sec) for n, b, sec in files], None
+    except Exception as e: return k, [], repr(e)
+
 # ---------- 3D ----------
 def _used(to_glb): return sorted({idx()[c] for c in to_glb.USED if c in idx()})
 

@@ -1,0 +1,43 @@
+<!doctype html><meta charset="utf-8"><script>const rep=m=>fetch("/jserr",{method:"POST",body:String(m)});addEventListener("error",e=>rep(e.message+" @"+e.lineno+" "+(e.error&&e.error.stack||"")));addEventListener("unhandledrejection",e=>rep(e.reason&&e.reason.stack||e.reason));</script><script src="/spine.js"></script><script>
+// メモロビ（メモリアルロビー）: 動きの最初の 1 枚を、もとの大きさで描く
+const post = (u, b) => fetch(u, {method: 'POST', body: b}).then(r => { if (!r.ok) throw Error('post ' + r.status); });
+const canvas = document.createElement('canvas');
+const ctx = new spine.ManagedWebGLRenderingContext(canvas, {alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true, antialias: false});
+const gl = ctx.gl, R = new spine.SceneRenderer(canvas, ctx, false), MAXD = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE)), q = encodeURIComponent;
+async function one(job) {
+  const base = '/data/' + q(job.group) + '/';
+  const get = async f => { const r = await fetch(base + q(f)); if (!r.ok) throw Error(f + ' ' + r.status); return r; };
+  const atlas = new spine.TextureAtlas(await (await get(job.atlas)).text()), texs = [];
+  for (const p of atlas.pages) {
+    const img = await createImageBitmap(await (await get(p.name)).blob(), {premultiplyAlpha: 'none', colorSpaceConversion: 'none'});
+    const t = new spine.GLTexture(ctx, img); texs.push(t); p.setTexture(t);
+  }
+  const pma = atlas.pages.some(p => p.pma);
+  const data = new spine.SkeletonBinary(new spine.AtlasAttachmentLoader(atlas)).readSkeletonData(new Uint8Array(await (await get(job.skel)).arrayBuffer()));
+  const A = data.animations, idle = A.find(a => /^idle_0?1$/i.test(a.name)) || A.find(a => /idle/i.test(a.name) && !/start/i.test(a.name)) || A.find(a => /idle/i.test(a.name));
+  const sk = new spine.Skeleton(data); sk.setToSetupPose();
+  if (idle) idle.apply(sk, 0, 0, false, [], 1, spine.MixBlend.setup, spine.MixDirection.mixIn);
+  sk.updateWorldTransform(spine.Physics.reset);
+  const o = new spine.Vector2(), s = new spine.Vector2(); sk.getBounds(o, s, [], new spine.SkeletonClipping());
+  if (!isFinite(s.x) || s.x <= 0) throw Error('empty bounds');
+  // 画面に出る広さ（3460 x 2568）より外は、光や飾りがはみ出しているだけ
+  const x0 = Math.max(o.x, -1730), y0 = Math.max(o.y, -315), x1 = Math.min(o.x + s.x, 1730), y1 = Math.min(o.y + s.y, 2253), k = Math.min(1, MAXD / Math.max(x1 - x0, y1 - y0));
+  const w = Math.round((x1 - x0) * k), h = Math.round((y1 - y0) * k);
+  canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  R.camera.setViewport(w, h); R.camera.zoom = 1 / k; R.camera.position.set((x0 + x1) / 2, (y0 + y1) / 2, 0); R.camera.update();
+  R.begin(); R.drawSkeleton(sk, pma); R.end();
+  await post(`/img/${q(job.group)}/lobby`, await new Promise(r => canvas.toBlob(r, 'image/png')));
+  texs.forEach(t => t.dispose());
+  return {group: job.group, w, h, pma, idle: idle && idle.name, glerr: gl.getError()};
+}
+(async () => {
+  for (;;) {
+    const job = await (await fetch('/next', {method: 'POST'})).json();
+    if (!job) break;
+    let r;
+    try { r = await one(job); } catch (e) { r = {group: job.group, error: String(e && e.stack || e)}; }
+    await post('/result', JSON.stringify(r));
+  }
+  await post('/bye', location.search);
+})();
+</script>

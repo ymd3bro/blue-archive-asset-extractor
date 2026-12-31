@@ -20,8 +20,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("ブルアカ素材抽出")]
 [assembly: AssemblyProduct("ブルアカ素材抽出")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 class Tree : TreeView {                                   // チェックを速く 2 回押すと表示がずれる不具合をさける
     protected override void WndProc(ref Message m) { if (m.Msg == 0x203) m.Msg = 0x201; base.WndProc(ref m); }
@@ -30,8 +30,8 @@ class Tree : TreeView {                                   // チェックを速�
 class Item { public string Kind, Id, State, Label; public double Mb; }
 
 class Main_ : Form {
-    static readonly string[] Kinds = { "立ち絵", "背景", "ミニスチル", "音楽", "効果音", "ボイス", "3Dモデル", "ステージ", "カフェ家具", "障害物" };
-    static readonly string[] Notes = { "と表情差分", "", "", "", "", "（タイトルなど）", "（生徒・敵）", "（3D）", "（3D）", "（3D）" };
+    static readonly string[] Kinds = { "立ち絵", "メモロビ", "背景", "ミニスチル", "音楽", "効果音", "ボイス", "3Dモデル", "ステージ", "カフェ家具", "障害物" };
+    static readonly string[] Notes = { "と表情差分", "（メモリアルロビーの止まった絵）", "", "", "", "", "（タイトル・バトル・カフェなど）", "（生徒・敵）", "（3D）", "（3D）", "（3D）" };
     const int RootMax = 114;                              // main.py の LONGEST と合わせる（259 - 145）
     readonly string dir = AppDomain.CurrentDomain.BaseDirectory, extra, keep, rootArg = "";
     readonly Tree tree = new Tree(); readonly TextBox log = new TextBox(); readonly Label head = new Label(), foot = new Label(); readonly ProgressBar bar = new ProgressBar();
@@ -105,7 +105,7 @@ class Main_ : Form {
         if (!Prepared) {
             Wait_("準備", "はじめに、動かすのに必要な部品を入れます", "準備を始める");
             Say("約 40MB をダウンロードします（はじめの 1 回だけ）。インターネットにつないで、「準備を始める」を押してください。\r\n");
-            Say("ダウンロード元: python.org（Python）、pypi.org（画像や音を読む部品）、unpkg.com（立ち絵を描く Spine の部品）");
+            Say("ダウンロード元: python.org（Python）、pypi.org（画像や音を読む部品）、unpkg.com（立ち絵とメモロビを描く Spine の部品）");
             Say("このフォルダの中だけに入れます。Windows の設定は変えません。いらなくなったら、フォルダごと消せば元どおりです。"); return;
         }
         if (extra == "" && (Setting("ゲームのフォルダ") == "" || Setting("素材のフォルダ") == "")) { Wait_("場所", "ゲームと、素材を入れるフォルダを決めてください", "場所を決める"); Place(); return; }
